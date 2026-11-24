@@ -45,13 +45,17 @@ public class ProbeSpanProcessorTests
     }
 
     // The processor fires when an activity ends through the real SDK pipeline.
+    // The source name is unique to this test: ActivitySource listeners are process-wide,
+    // and ProbeTracerTests (run in parallel by xUnit) starts its own untagged
+    // "transfer.initiated" activity on "probe.test", which this provider would otherwise
+    // receive first.
     [Fact]
     public void WiredIntoProviderFiresOnActivityEnd()
     {
         var received = new List<ProducerEvent>();
         using var tracer = ProbeTracer.NewProbeTracer(new ProbeTracerOptions
         {
-            TracerName = "probe.test",
+            TracerName = "probe.test.processor-wired",
             ServiceName = "sagashop",
             ConfigureProvider = b => b.AddProcessor(new ProbeSpanProcessor(
                 a => SpanToEventConverter.SpanToEvent(Convert(a)),
