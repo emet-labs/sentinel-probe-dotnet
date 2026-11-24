@@ -12,7 +12,7 @@ namespace Sentinel.Probe.Sdk.Emission;
 // .NET OTel is built on System.Diagnostics.Activity: the "tracer" is an ActivitySource and the
 // provider enables sources and attaches span processors. The Probe wire is OTLP/HTTP
 // (the ADR-0002 exception in #398): OtlpExporter posts ended spans to Sentinel and does not
-// leave that choice to the host. Connect is not the wire. The caller owns the returned
+// leave that choice to the host. The caller owns the returned
 // tracer's lifecycle and must Dispose it. Resource merge behaviour is unchanged.
 
 /// <summary>Configures the Probe's tracer. Analog of EmissionOptions.</summary>

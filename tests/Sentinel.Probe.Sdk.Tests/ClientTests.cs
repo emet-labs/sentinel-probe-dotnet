@@ -5,24 +5,25 @@ using Xunit;
 using Emet.Sentinel.Model.V1;
 using Emet.Sentinel.Probe.V1;
 using Sentinel.Probe.Sdk.Client;
+using Sentinel.Probe.Sdk.Enforcement;
 
 namespace Sentinel.Probe.Sdk.Tests;
 
 public class ClientTests
 {
-    private sealed class StubDecider : ISentinelDecisionServiceClient
+    private sealed class StubDecider
     {
         public DecideRequest? LastRequest;
         public DecideResponse Response = new() { Action = DecisionAction.Permit };
-        public Task<DecideResult> DecideAsync(DecideRequest request, CancellationToken cancellationToken)
+        public Task<DecideOutcome> Decide(DecideRequest request, CancellationToken cancellationToken)
         {
             LastRequest = request;
-            return Task.FromResult(new DecideResult(Response, null));
+            return Task.FromResult(new DecideOutcome(Response, null));
         }
     }
 
     private static ProbeClient NewClient(StubDecider? decider = null, EventFilter? initial = null) =>
-        new(new ProbeClient.Config { SourceHandle = "gateway.tool-calls", InitialFilter = initial }, decider ?? new StubDecider());
+        new(new ProbeClient.Config { SourceHandle = "gateway.tool-calls", InitialFilter = initial }, (decider ?? new StubDecider()).Decide);
 
     [Fact]
     public void CurrentFilterIsNullBeforeFirstSet()
@@ -76,12 +77,21 @@ public class ClientTests
     }
 
     [Fact]
-    public void DeciderAndSourceHandleExposed()
+    public void SourceHandleExposed()
     {
-        var stub = new StubDecider();
-        var c = NewClient(stub);
-        Assert.Same(stub, c.Decider());
+        var c = NewClient();
         Assert.Equal("gateway.tool-calls", c.SourceHandle());
+    }
+
+    [Fact]
+    public async Task WithoutADecisionSourceDecideFuncReturnsAnError()
+    {
+        var c = new ProbeClient(new ProbeClient.Config { SourceHandle = "gateway.tool-calls" });
+        Assert.True(c.SetFilter(new EventFilter { Epoch = 3 }));
+        var outcome = await c.DecideFunc()(c.BuildDecideRequest(new ProducerEvent { Kind = "x" }, "r", "i", null), CancellationToken.None);
+        Assert.Null(outcome.Response);
+        var error = Assert.IsType<InvalidOperationException>(outcome.Error);
+        Assert.Equal("DecideResponse receiver is not configured", error.Message);
     }
 
     [Fact]

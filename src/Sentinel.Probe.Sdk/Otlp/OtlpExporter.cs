@@ -11,7 +11,7 @@ namespace Sentinel.Probe.Sdk.Otlp;
 /// <summary>
 /// Posts OTLP/HTTP protobuf to Sentinel. Traces go to <c>/v1/traces</c> and
 /// completeness goes to <c>/v1/logs</c>. Both carry <c>x-sentinel-source-handle</c>.
-/// This is the Probe wire (the ADR-0002 exception in #398). Connect is not called.
+/// This is the Probe wire (the ADR-0002 exception in #398). The Decide RPC is not called.
 /// </summary>
 public sealed class OtlpExporter : IDisposable
 {

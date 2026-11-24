@@ -61,8 +61,7 @@ public class GeneratedPresenceTests
     public void BuildDecideRequestWithEpochLessFilterLeavesFilterEpochAbsent()
     {
         var client = new ProbeClient(
-            new ProbeClient.Config { SourceHandle = "src", InitialFilter = new EventFilter() },
-            new NoDecider());
+            new ProbeClient.Config { SourceHandle = "src", InitialFilter = new EventFilter() });
         var request = client.BuildDecideRequest(new ProducerEvent { Kind = "x" }, "r", "i", null);
         Assert.False(request.HasFilterEpoch);
         Assert.False(request.HasRemainingTransportBudgetNanoseconds);
@@ -72,8 +71,7 @@ public class GeneratedPresenceTests
     public void BuildDecideRequestWithEpochZeroStampsPresentZero()
     {
         var client = new ProbeClient(
-            new ProbeClient.Config { SourceHandle = "src", InitialFilter = new EventFilter { Epoch = 0 } },
-            new NoDecider());
+            new ProbeClient.Config { SourceHandle = "src", InitialFilter = new EventFilter { Epoch = 0 } });
         var request = RoundTrip(client.BuildDecideRequest(new ProducerEvent { Kind = "x" }, "r", "i", 0UL));
         Assert.True(request.HasFilterEpoch);
         Assert.Equal(0UL, request.FilterEpoch);
@@ -148,7 +146,7 @@ public class GeneratedPresenceTests
         Assert.Equal(want, value.ValueCase);
         Assert.Equal(want, RoundTrip(value).ValueCase);
 
-        // The same value inside a DecideRequest, the Connect path the defect affected.
+        // The same value inside a DecideRequest, the message path the defect affected.
         var request = new DecideRequest
         {
             RequestId = "r",
@@ -172,11 +170,5 @@ public class GeneratedPresenceTests
         Assert.Equal(Sensitivity.Restricted, parsed.ClaimedSensitivity);
         Assert.Equal("card", parsed.Key);
         Assert.Equal("4242", parsed.Value.StringValue);
-    }
-
-    private sealed class NoDecider : ISentinelDecisionServiceClient
-    {
-        public Task<DecideResult> DecideAsync(DecideRequest request, CancellationToken cancellationToken) =>
-            throw new InvalidOperationException("the request builder must not call Decide");
     }
 }

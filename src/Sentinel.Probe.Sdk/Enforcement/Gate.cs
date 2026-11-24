@@ -4,7 +4,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Emet.Sentinel.Model.V1;
 using Emet.Sentinel.Probe.V1;
-using Sentinel.Probe.Sdk.Connect;
 using Sentinel.Probe.Sdk.Filter;
 using Sentinel.Probe.Sdk.Otlp;
 using Sentinel.Probe.Sdk.Proto;
@@ -105,7 +104,7 @@ public static class Gate
     /// <summary>
     /// Adapts the OTLP log receiver to this gate. The returned delegate waits for a
     /// <c>DecideResponse</c> log with the request id for at most the request's remaining
-    /// Transport Budget. It does not call Connect. An expired wait, cancellation and a receiver
+    /// Transport Budget. It does not call the Decide RPC. An expired wait, cancellation and a receiver
     /// error all fall through to the fail mode below.
     /// </summary>
     public static DecideFunc FromLogReceiver(OtlpLogReceiver receiver)
@@ -324,15 +323,11 @@ public static class Gate
 
     /// <summary>
     /// Renders a transport failure for the audit record, distinguishing a cancellation/timeout from
-    /// a Connect status so an operator can tell "the host gave up" from "the endpoint said no".
-    /// Every error class still routes into the fail mode.
+    /// any other failure so an operator can tell "the host gave up" from "the decision never
+    /// arrived". Every error class still routes into the fail mode.
     /// </summary>
     private static string DescribeError(Exception err)
     {
-        if (err is ConnectException ce)
-        {
-            return "connect-" + ConnectException.WireName(ce.Code) + ": " + err.Message;
-        }
         if (err is TimeoutException)
         {
             return "context-deadline-exceeded: " + err.Message;

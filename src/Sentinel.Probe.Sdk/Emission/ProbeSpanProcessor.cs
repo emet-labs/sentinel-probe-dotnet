@@ -11,7 +11,7 @@ namespace Sentinel.Probe.Sdk.Emission;
 // pipeline exactly as a host would attach any other processor to a TracerProvider.
 //
 // The processor converts and forwards. Where the bytes go is OtlpExporter, the OTLP/HTTP
-// Probe wire, not a host-chosen exporter and not Connect.
+// Probe wire, not a host-chosen exporter.
 
 /// <summary>
 /// A span processor that converts each ended Activity into a ProducerEvent via a supplied

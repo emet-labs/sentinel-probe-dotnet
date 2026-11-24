@@ -4,12 +4,8 @@
     <!--
       Sentinel.Probe.Sdk: the .NET Probe SDK, mirroring sdk/go module-for-module.
 
-      Hand-written Connect unary over HttpClient (SentinelTransport.cs) — there is no
-      connectrpc/csharp, so the unary Decide RPC is written directly on System.Net.Http with
-      Content-Type: application/proto, exactly as the Go reference's connectrpc.com/connect does
-      over net/http. Connect's unary application/proto framing is a raw protobuf body for a
-      successful response and a Connect error envelope for a failure, both of which
-      SentinelTransport handles.
+      The Probe wire is OTLP/HTTP protobuf over System.Net.Http (Otlp/). Decisions return as
+      OTLP logs to the Probe log receiver; nothing dials the SentinelDecisionService.Decide RPC.
     -->
     <RootNamespace>Sentinel.Probe.Sdk</RootNamespace>
     <AssemblyName>Sentinel.Probe.Sdk</AssemblyName>

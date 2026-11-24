@@ -4,7 +4,6 @@ using System.Threading.Tasks;
 using Xunit;
 using Emet.Sentinel.Model.V1;
 using Emet.Sentinel.Probe.V1;
-using Sentinel.Probe.Sdk.Connect;
 using Sentinel.Probe.Sdk.Enforcement;
 
 namespace Sentinel.Probe.Sdk.Tests;
@@ -405,17 +404,6 @@ public class GateTests
             null, TestSupport.MakeDeps(mock, 0), TestSupport.TestOptions, CancellationToken.None);
         Assert.Equal(OutcomeKind.FailOpenPermit, outcome.Kind);
         Assert.StartsWith("context-deadline-exceeded", outcome.Reason);
-    }
-
-    [Fact]
-    public async Task ClassifiesConnectErrors()
-    {
-        var mock = new MockDecider { Error = new ConnectException(ConnectCode.Unavailable, "endpoint down") };
-        var outcome = await Gate.GateAsync(TestSupport.MakeEvent(TestSupport.TestKind),
-            TestSupport.MakeFilter(U64(TestSupport.TestEpoch), TestSupport.AskAndBlockSpec()),
-            I64(10000), TestSupport.MakeDeps(mock, 0), TestSupport.TestOptions, CancellationToken.None);
-        Assert.Equal(OutcomeKind.FailOpenPermit, outcome.Kind);
-        Assert.StartsWith("connect-unavailable", outcome.Reason);
     }
 
     [Fact]

@@ -359,7 +359,7 @@ public class OtlpWireTests
     }
 
     [Fact]
-    public async Task GateUsesTheLogAndDoesNotCallConnect()
+    public async Task GateUsesTheLogAndDoesNotCallTheDecideRpc()
     {
         using var receiver = OtlpLogReceiver.Start();
         var response = new DecideResponse

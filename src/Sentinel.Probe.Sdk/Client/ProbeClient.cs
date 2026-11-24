@@ -1,8 +1,9 @@
-using System.Threading;
+using System;
 using System.Threading.Tasks;
 using Emet.Sentinel.Model.V1;
 using Emet.Sentinel.Probe.V1;
 using Sentinel.Probe.Sdk.Enforcement;
+using Sentinel.Probe.Sdk.Otlp;
 using Sentinel.Probe.Sdk.Proto;
 
 namespace Sentinel.Probe.Sdk.Client;
@@ -20,8 +21,7 @@ public sealed class ProbeClient
         public string SourceHandle { get; set; } = "";
 
         /// <summary>
-        /// The Sentinel decision endpoint base URL. The SDK never reads it directly — the decider
-        /// passed at construction carries requests and already holds its own base URL. The field
+        /// The OTLP base URL the host passes to its exporter; ProbeClient never dials it. The field
         /// exists for parity with the reference's sentinelBaseUrl and so a host keeps its endpoint
         /// configuration in one struct.
         /// </summary>
@@ -33,18 +33,36 @@ public sealed class ProbeClient
 
     private readonly Config _config;
     private readonly FilterStore _store;
-    private readonly ISentinelDecisionServiceClient _decider;
+    private readonly DecideFunc? _decide;
 
     /// <summary>
-    /// Builds a ProbeClient. The decider argument remains for the compiled Connect client and for
-    /// tests. The live enforcement path does not use it: pass <see cref="Enforcement.Gate.FromLogReceiver"/>
-    /// to the gate so a DecideResponse arrives as an OTLP log.
+    /// Builds a detect-only ProbeClient: it holds Filters, and <see cref="DecideFunc()"/> returns
+    /// an error for every request, so the gate applies its fail mode and never permits.
     /// </summary>
-    public ProbeClient(Config config, ISentinelDecisionServiceClient decider)
+    public ProbeClient(Config config)
+        : this(config, (DecideFunc?)null)
+    {
+    }
+
+    /// <summary>
+    /// Builds a ProbeClient whose <see cref="DecideFunc()"/> waits on the OTLP log receiver for
+    /// each DecideResponse (<see cref="Enforcement.Gate.FromLogReceiver"/>). Nothing dials the
+    /// Decide RPC.
+    /// </summary>
+    public ProbeClient(Config config, OtlpLogReceiver receiver)
+        : this(config, Gate.FromLogReceiver(receiver))
+    {
+    }
+
+    /// <summary>
+    /// Builds a ProbeClient over any decision source shaped as the gate's Decide dependency, for
+    /// example a stub in tests.
+    /// </summary>
+    public ProbeClient(Config config, DecideFunc? decide)
     {
         _config = config;
         _store = new FilterStore(config.InitialFilter);
-        _decider = decider;
+        _decide = decide;
     }
 
     /// <summary>Returns the EventFilter for this source, or null before the first refresh.</summary>
@@ -90,31 +108,16 @@ public sealed class ProbeClient
         return request;
     }
 
-    /// <summary>Exposes the decision client so the enforcement gate can call it.</summary>
-    public ISentinelDecisionServiceClient Decider() => _decider;
-
     /// <summary>The configured source handle, stamped into every DecideRequest.</summary>
     public string SourceHandle() => _config.SourceHandle;
 
     /// <summary>
-    /// Adapts this client's decider to the shape the enforcement gate's Decide dependency expects,
-    /// so a host does not have to write the Connect result handling by hand. The enforcement package
-    /// deliberately takes a plain delegate rather than the client interface, so it stays testable
-    /// without a transport; this is the adapter between the two. Errors are returned unwrapped so
-    /// the gate can classify ConnectException and cancellation errors distinctly.
+    /// The decision source in the shape the enforcement gate's Decide dependency expects. Without
+    /// one, every request yields an <see cref="InvalidOperationException"/> outcome and the gate
+    /// applies its fail mode.
     /// </summary>
-    public DecideFunc DecideFunc() => DecideFunc(_decider);
+    public DecideFunc DecideFunc() => _decide ?? NotConfigured;
 
-    /// <summary>
-    /// Adapts any SentinelDecisionServiceClient to the enforcement gate's Decide dependency. Use
-    /// the instance method unless the decider is not the one a ProbeClient holds.
-    /// </summary>
-    public static DecideFunc DecideFunc(ISentinelDecisionServiceClient decider)
-    {
-        return async (request, cancellationToken) =>
-        {
-            var r = await decider.DecideAsync(request, cancellationToken).ConfigureAwait(false);
-            return new DecideOutcome(r.Response, r.Error);
-        };
-    }
+    private static Task<DecideOutcome> NotConfigured(DecideRequest request, System.Threading.CancellationToken cancellationToken) =>
+        Task.FromResult(new DecideOutcome(null, new InvalidOperationException("DecideResponse receiver is not configured")));
 }

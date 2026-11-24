@@ -5,7 +5,7 @@ The .NET Probe SDK (issue #30), ported module-for-module from the Go reference S
 
 The SDK:
 
-- connects to Sentinel and holds the versioned Event Filter for its source (`Client/`)
+- holds the versioned Event Filter for its source (`Client/`)
 - wraps the OpenTelemetry .NET SDK to produce `Activity` spans the OTLP Adapter
   normalizes (`Emission/`)
 - applies attribute-level Filter projection before shipping — relevance, never
@@ -13,8 +13,8 @@ The SDK:
 - exports ended spans and producer completeness as OTLP/HTTP protobuf, and
   receives Verdict, EventFilter, and DecideResponse (`Otlp/`, loopback by default and bindable;
   the #398 Probe-wire exception). The gate waits on that log for at most the
-  request's remaining Transport Budget, then applies its fail mode. Connect is not
-  the live path.
+  request's remaining Transport Budget, then applies its fail mode. Nothing dials
+  the Decide RPC.
 - reads source-tier from deployment config (`Config/`, ADR-0022, never hard-coded)
 
 ## OTLP wire
@@ -189,7 +189,7 @@ dotnet test --no-build --no-restore Sentinel.Probe.Sdk.sln
 
 Run the `dotnet` commands from `sdk/dotnet` so SDK discovery uses its `global.json`. All
 three pass on .NET 10.0.302. The test suite uses xUnit, is hermetic at test-execution time
-(ADR-0019: no network, no wall clock), and covers 310 cases mirroring the Go `*_test.go`
+(ADR-0019: no network, no wall clock), and covers 371 cases mirroring the Go `*_test.go`
 files plus the generated-API presence regressions.
 
 ## Key design decisions
@@ -200,7 +200,6 @@ files plus the generated-API presence regressions.
   is decoded into `BigInteger` via the `Int128Codec` helper, avoiding any external
   dependency.
 - **OTLP/HTTP protobuf**: traces and completeness are posted by `OtlpExporter`.
-  The compiled Connect client remains for codec tests and is not the gate's path.
 - **`ProbeSpanProcessor : BaseProcessor<Activity>`**: the OTel span processor hooks
   `OnEnd` to convert and emit events, with `Activity.TagObjects` for tag access.
 - **Pinned NuGet versions**: all package references pin exact versions
