@@ -22,14 +22,10 @@ public class OtlpRoundTripTests
     private static readonly DateTime Start = DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000).UtcDateTime;
     private static readonly DateTime End = Start.AddMilliseconds(5);
 
-    [Fact]
+    [PeripheryFact]
     public async Task ChargeThenLinkedShipObservesAVerdict()
     {
         var bin = PeripheryBin();
-        if (bin == null)
-        {
-            return;
-        }
         await using var session = await Periphery.Start(bin);
         await session.CoverAsync();
         await session.ExportAsync(
@@ -66,14 +62,10 @@ public class OtlpRoundTripTests
         Assert.Equal(ShipRequiresPriorCharge, matched.Assurance.SpecificationId);
     }
 
-    [Fact]
+    [PeripheryFact]
     public async Task ShipWithoutChargeIsNotSatisfy()
     {
         var bin = PeripheryBin();
-        if (bin == null)
-        {
-            return;
-        }
         await using var session = await Periphery.Start(bin);
         await session.CoverAsync();
         await session.ExportAsync(
@@ -93,12 +85,14 @@ public class OtlpRoundTripTests
         Assert.DoesNotContain(verdicts, verdict => verdict.Outcome == VerdictOutcome.Satisfy);
     }
 
-    private static string? PeripheryBin()
+    // [PeripheryFact] skips these tests when the variable is unset, unless
+    // SENTINEL_REQUIRE_PERIPHERY_BIN=1, which lets them run and fail here.
+    private static string PeripheryBin()
     {
         var bin = Environment.GetEnvironmentVariable("SENTINEL_PERIPHERY_BIN");
         if (string.IsNullOrEmpty(bin))
         {
-            return null;
+            Assert.Fail("SENTINEL_PERIPHERY_BIN is unset but SENTINEL_REQUIRE_PERIPHERY_BIN=1 requires the round trip");
         }
         Assert.True(File.Exists(bin), bin);
         return bin;
