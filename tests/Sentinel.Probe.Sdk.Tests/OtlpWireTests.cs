@@ -358,6 +358,73 @@ public class OtlpWireTests
         await serve;
     }
 
+    private async Task<List<string>> ExportBothAsync(string? bearerToken)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var seen = new TaskCompletionSource<List<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var serve = Task.Run(() => CaptureTwo(listener, seen));
+        using var exporter = new OtlpExporter(
+            "http://127.0.0.1:" + port.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            bearerToken: bearerToken);
+        var activity = ActivityBuilder.Build(
+            name: "sagashop.payment.charge.completed",
+            tags: new[] { new KeyValuePair<string, object?>("sagashop.payment.status", "success") },
+            startTime: ActivityBuilder.StartTime,
+            endTime: EndTime);
+        await exporter.ExportSpansAsync("sagashop-payment", new[] { SampleExport(activity, "01f0c0ffee-charge") }, CancellationToken.None);
+        await exporter.ExportCompletenessAsync("sagashop-payment", SampleSignal(1), CancellationToken.None);
+        var requests = await seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        listener.Stop();
+        await serve;
+        return requests;
+    }
+
+    [Fact]
+    public async Task ExporterWithoutABearerTokenSendsNoAuthorization()
+    {
+        var requests = await ExportBothAsync(null);
+        Assert.Equal(2, requests.Count);
+        Assert.All(requests, request => Assert.DoesNotContain("authorization:", request, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task ExporterSendsTheBearerTokenOnTracesAndCompleteness()
+    {
+        var requests = await ExportBothAsync(" probe-token ");
+        Assert.Contains(requests, request => request.Contains("POST /v1/traces ", StringComparison.Ordinal));
+        Assert.Contains(requests, request => request.Contains("POST /v1/logs ", StringComparison.Ordinal));
+        Assert.Equal(2, requests.FindAll(request =>
+            request.Contains("Authorization: Bearer probe-token\r\n", StringComparison.OrdinalIgnoreCase)
+            && request.Contains("x-sentinel-source-handle: sagashop-payment", StringComparison.OrdinalIgnoreCase)).Count);
+    }
+
+    [Fact]
+    public async Task ExporterAcceptsEveryB64tokenCharacter()
+    {
+        var requests = await ExportBothAsync("a-b.c_d~e+f/g==");
+        Assert.All(requests, request => Assert.Contains("Authorization: Bearer a-b.c_d~e+f/g==\r\n", request, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("  ")]
+    [InlineData("two words")]
+    [InlineData("a=b")]
+    [InlineData("===")]
+    [InlineData("tok\r\nx-evil: 1")]
+    public void ExporterRefusesAnInvalidBearerTokenWithoutEchoingIt(string token)
+    {
+        var error = Assert.Throws<ArgumentException>(() => new OtlpExporter("http://127.0.0.1:1", bearerToken: token));
+        Assert.Equal("bearerToken", error.ParamName);
+        Assert.StartsWith("bearer token must", error.Message, StringComparison.Ordinal);
+        if (token.Trim().Length > 0)
+        {
+            Assert.DoesNotContain(token.Trim(), error.Message, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public async Task GateUsesTheLogAndDoesNotCallTheDecideRpc()
     {

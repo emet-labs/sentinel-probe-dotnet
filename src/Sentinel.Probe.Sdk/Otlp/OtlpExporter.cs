@@ -10,7 +10,8 @@ namespace Sentinel.Probe.Sdk.Otlp;
 
 /// <summary>
 /// Posts OTLP/HTTP protobuf to Sentinel. Traces go to <c>/v1/traces</c> and
-/// completeness goes to <c>/v1/logs</c>. Both carry <c>x-sentinel-source-handle</c>.
+/// completeness goes to <c>/v1/logs</c>. Both carry <c>x-sentinel-source-handle</c>, and
+/// <c>Authorization: Bearer</c> when the exporter holds a bearer token.
 /// This is the Probe wire (the ADR-0002 exception in #398). The Decide RPC is not called.
 /// </summary>
 public sealed class OtlpExporter : IDisposable
@@ -23,6 +24,7 @@ public sealed class OtlpExporter : IDisposable
     private readonly string _tracesUrl;
     private readonly string _logsUrl;
     private readonly IReadOnlyDictionary<string, string>? _resourceAttributes;
+    private readonly AuthenticationHeaderValue? _authorization;
 
     /// <summary>Longest response body kept on an <see cref="OtlpExportException"/>.</summary>
     public const int MaxErrorBodyChars = 2048;
@@ -34,12 +36,23 @@ public sealed class OtlpExporter : IDisposable
     /// provenance keys of platform/probe-config). Resource only: they never become span attributes,
     /// so the eight-key span contract is unchanged. Keys must be non-empty and unique; values are strings.
     /// </param>
-    public OtlpExporter(string sentinelBaseUrl, HttpClient? httpClient = null, IReadOnlyDictionary<string, string>? resourceAttributes = null)
+    /// <param name="bearerToken">
+    /// Client credential this Probe presents as <c>Authorization: Bearer</c> when Sentinel requires
+    /// API authentication (<c>SENTINEL_API_TOKENS_FILE</c>, #457). Omit it for a loopback Sentinel
+    /// without a token file. A blank or non-<c>b64token</c> value throws <see cref="ArgumentException"/>
+    /// here. It is set on each request, never on a supplied client's default headers.
+    /// </param>
+    public OtlpExporter(
+        string sentinelBaseUrl,
+        HttpClient? httpClient = null,
+        IReadOnlyDictionary<string, string>? resourceAttributes = null,
+        string? bearerToken = null)
     {
         if (string.IsNullOrWhiteSpace(sentinelBaseUrl))
         {
             throw new ArgumentException("Sentinel base URL is required.", nameof(sentinelBaseUrl));
         }
+        _authorization = BearerToken.Header(bearerToken, nameof(bearerToken));
         var root = sentinelBaseUrl.TrimEnd('/');
         if (resourceAttributes != null)
         {
@@ -120,6 +133,10 @@ public sealed class OtlpExporter : IDisposable
         content.Headers.ContentType = new MediaTypeHeaderValue(ProtobufMediaType);
         using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
         request.Headers.TryAddWithoutValidation(SourceHandleHeader, sourceHandle);
+        if (_authorization != null)
+        {
+            request.Headers.Authorization = _authorization;
+        }
         HttpResponseMessage response;
         try
         {
