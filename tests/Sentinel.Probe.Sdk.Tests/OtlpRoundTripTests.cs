@@ -149,8 +149,9 @@ public class OtlpRoundTripTests
             await Exporter.ExportCompletenessAsync("sagashop-order", OtlpWireTests.SampleSignal(1), CancellationToken.None);
             await Exporter.ExportCompletenessAsync("sagashop-payment", OtlpWireTests.SampleSignal(1), CancellationToken.None);
             using var http = new HttpClient();
+            // Sentinel assigns the publication instant (#457).
             var body = new StringContent(
-                "{\"observed_at\":{\"sentinel_clock_id\":\"sentinel\",\"nanoseconds\":1700000000000000000}}",
+                "{}",
                 Encoding.UTF8,
                 "application/json");
             var response = await http.PostAsync(_baseUrl + "/v1/filters/bootstrap-cat1", body);
