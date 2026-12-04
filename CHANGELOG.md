@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Changed
+
+- `OtlpLogReceiver` allows any number of decision waits per request id (#535): one
+  DecideResponse resolves them all, and an expiry or a cancellation releases only its own. A
+  second concurrent wait no longer throws.
+- Every answer is stored and kept for later asks, even one that resolved a wait, and the latest
+  answer for an id wins: a re-delivered DecideResponse is accepted (200) instead of refused
+  (#536).
+- A DecideResponse with an unspecified action, once its request id matched, still answers 400,
+  and now also fails every pending wait for that id at once, and later asks, until a valid
+  answer replaces it (#536).
+- A remaining Transport Budget under 1 ms counts as elapsed: no timer is armed (#536).
+
 ## 0.2.0 - 2026-12-03
 
 Pre-MVP milestone 1.

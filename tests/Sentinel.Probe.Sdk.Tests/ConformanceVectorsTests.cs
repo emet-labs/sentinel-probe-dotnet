@@ -46,7 +46,7 @@ public class ConformanceVectorsTests
     [Fact]
     public void ManifestSuiteRegistryFailsClosed()
     {
-        using var manifest = Load("manifest-v1.json", "1.4.0");
+        using var manifest = Load("manifest-v1.json", "1.5.0");
         var kinds = manifest.RootElement.GetProperty("suites").EnumerateArray()
             .Select(entry => entry.GetProperty("kind").GetString()).ToArray();
         Assert.Equal(new[] { "spec_match", "int128", "enforcement_gate", "otlp_signal", "sequence_completeness", "decision_wait", "filter_store" }, kinds);
@@ -55,7 +55,7 @@ public class ConformanceVectorsTests
     [Fact]
     public void SharedMalformedCorpusIsRejectedByCategory()
     {
-        using var manifest = Load("manifest-v1.json", "1.4.0");
+        using var manifest = Load("manifest-v1.json", "1.5.0");
         foreach (var fixture in manifest.RootElement.GetProperty("malformed").EnumerateArray())
         {
             var path = fixture.GetProperty("path").GetString()!;

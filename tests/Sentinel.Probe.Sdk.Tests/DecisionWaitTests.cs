@@ -43,6 +43,7 @@ public class DecisionWaitTests
     [InlineData(null)]
     [InlineData(0UL)]
     [InlineData(99UL)] // floors to zero 100 ns ticks
+    [InlineData(999_999UL)] // a remaining budget under 1 ms has elapsed (#536)
     public async Task NoBudgetFailsAtOnceAndArmsNoTimer(ulong? budget)
     {
         var clock = Clock();
@@ -151,16 +152,126 @@ public class DecisionWaitTests
         Assert.Equal(DecisionAction.Deny, (await again).Action);
     }
 
+    // #535: any number of waits may share a request id, and one answer resolves them all.
     [Fact]
-    public async Task ASecondWaiterForTheSameIdStillThrows()
+    public async Task TwoWaitsForOneIdBothResolveFromOneIngest()
+    {
+        var clock = Clock();
+        using var receiver = OtlpLogReceiver.Start(clock);
+        var first = receiver.WaitForDecisionAsync(RequestId, 40_000_000UL, CancellationToken.None);
+        var second = receiver.WaitForDecisionAsync(RequestId, 40_000_000UL, CancellationToken.None);
+        Assert.Equal(2, clock.Timers.Count);
+        Assert.Equal(200, receiver.Ingest(Answer()));
+        Assert.Equal(DecisionAction.Deny, (await first).Action);
+        Assert.Equal(DecisionAction.Deny, (await second).Action);
+        Assert.All(clock.Timers, timer => Assert.True(timer.Disposed));
+    }
+
+    [Fact]
+    public async Task ExpiryOfOneWaitLeavesTheOtherWaiting()
+    {
+        var clock = Clock();
+        using var receiver = OtlpLogReceiver.Start(clock);
+        var expiring = receiver.WaitForDecisionAsync(RequestId, 40_000_000UL, CancellationToken.None);
+        var surviving = receiver.WaitForDecisionAsync(RequestId, 40_000_000UL, CancellationToken.None);
+        clock.Timers[0].Fire();
+        await Assert.ThrowsAsync<TimeoutException>(() => expiring);
+        Assert.False(surviving.IsCompleted);
+        Assert.False(clock.Timers[1].Disposed);
+        Assert.Equal(200, receiver.Ingest(Answer()));
+        Assert.Equal(DecisionAction.Deny, (await surviving).Action);
+        Assert.True(clock.Timers[1].Disposed);
+    }
+
+    [Fact]
+    public async Task CancellationOfOneWaitLeavesTheOtherWaiting()
+    {
+        var clock = Clock();
+        using var receiver = OtlpLogReceiver.Start(clock);
+        using var cancel = new CancellationTokenSource();
+        var cancelled = receiver.WaitForDecisionAsync(RequestId, 40_000_000UL, cancel.Token);
+        var surviving = receiver.WaitForDecisionAsync(RequestId, 40_000_000UL, CancellationToken.None);
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+        Assert.True(clock.Timers[0].Disposed);
+        Assert.False(surviving.IsCompleted);
+        Assert.Equal(200, receiver.Ingest(Answer()));
+        Assert.Equal(DecisionAction.Deny, (await surviving).Action);
+    }
+
+    [Fact]
+    public async Task AStoredAnswerIsKeptForALaterAsk()
+    {
+        var clock = Clock();
+        using var receiver = OtlpLogReceiver.Start(clock);
+        Assert.Equal(200, receiver.Ingest(Answer()));
+        Assert.Equal(DecisionAction.Deny, (await receiver.WaitForDecisionAsync(RequestId, null, CancellationToken.None)).Action);
+        Assert.Equal(DecisionAction.Deny, (await receiver.WaitForDecisionAsync(RequestId, null, CancellationToken.None)).Action);
+        Assert.Empty(clock.Timers);
+    }
+
+    // An answer that resolved a wait is stored too, so a second ask does not wait again.
+    [Fact]
+    public async Task AnAnsweredWaitsAnswerIsKept()
     {
         var clock = Clock();
         using var receiver = OtlpLogReceiver.Start(clock);
         var wait = receiver.WaitForDecisionAsync(RequestId, 40_000_000UL, CancellationToken.None);
-        Assert.Throws<OtlpExportException>(() => { _ = receiver.WaitForDecisionAsync(RequestId, 40_000_000UL, CancellationToken.None); });
-        Assert.Single(clock.Timers);
         Assert.Equal(200, receiver.Ingest(Answer()));
         Assert.Equal(DecisionAction.Deny, (await wait).Action);
+        var again = receiver.WaitForDecisionAsync(RequestId, 40_000_000UL, CancellationToken.None);
+        Assert.True(again.IsCompletedSuccessfully);
+        Assert.Equal(DecisionAction.Deny, (await again).Action);
+        Assert.Single(clock.Timers);
+    }
+
+    [Fact]
+    public async Task ARedeliveryIsAcceptedAndTheLatestAnswerWins()
+    {
+        var clock = Clock();
+        using var receiver = OtlpLogReceiver.Start(clock);
+        Assert.Equal(200, receiver.Ingest(Answer()));
+        Assert.Equal(200, receiver.Ingest(Answer()));
+        Assert.Equal(200, receiver.Ingest(AnswerFor(RequestId)));
+        var decision = await receiver.WaitForDecisionAsync(RequestId, null, CancellationToken.None);
+        Assert.Equal(DecisionAction.Permit, decision.Action);
+    }
+
+    // #536: a DecideResponse whose action is unspecified is refused (400), fails every pending
+    // wait for its request id at once, and fails later asks until a valid answer replaces it.
+    [Fact]
+    public async Task AnUnspecifiedActionFailsPendingWaitsAndLaterAsksUntilAValidAnswer()
+    {
+        var clock = Clock();
+        using var receiver = OtlpLogReceiver.Start(clock);
+        var first = receiver.WaitForDecisionAsync(RequestId, 40_000_000UL, CancellationToken.None);
+        var second = receiver.WaitForDecisionAsync(RequestId, 40_000_000UL, CancellationToken.None);
+        var refused = new DecideResponse { RequestId = RequestId, Action = DecisionAction.Unspecified };
+        Assert.Equal(400, receiver.Ingest(OtlpLogs.EncodeRecord(OtlpLogs.DecideResponseType, refused.ToByteArray(), RequestId, null)));
+        await Assert.ThrowsAsync<OtlpExportException>(() => first);
+        await Assert.ThrowsAsync<OtlpExportException>(() => second);
+        Assert.All(clock.Timers, timer => Assert.True(timer.Disposed));
+        var later = receiver.WaitForDecisionAsync(RequestId, 40_000_000UL, CancellationToken.None);
+        Assert.True(later.IsFaulted);
+        await Assert.ThrowsAsync<OtlpExportException>(() => later);
+        Assert.Equal(2, clock.Timers.Count);
+        Assert.Equal(200, receiver.Ingest(AnswerFor(RequestId)));
+        var decision = await receiver.WaitForDecisionAsync(RequestId, null, CancellationToken.None);
+        Assert.Equal(DecisionAction.Permit, decision.Action);
+    }
+
+    // The refusal names the waiters only once the request id matched; a mismatched echo is a
+    // plain 400 and touches no wait.
+    [Fact]
+    public void AMismatchedRefusalLeavesTheWaitAlone()
+    {
+        var clock = Clock();
+        using var receiver = OtlpLogReceiver.Start(clock);
+        var wait = receiver.WaitForDecisionAsync(RequestId, 40_000_000UL, CancellationToken.None);
+        var refused = new DecideResponse { RequestId = RequestId, Action = DecisionAction.Unspecified };
+        Assert.Equal(400, receiver.Ingest(OtlpLogs.EncodeRecord(OtlpLogs.DecideResponseType, refused.ToByteArray(), "req-other", null)));
+        Assert.False(wait.IsCompleted);
+        Assert.False(Assert.Single(clock.Timers).Disposed);
     }
 
     // A provider that cannot arm a timer. The wait fails with its error and is released, so it

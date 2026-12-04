@@ -13,10 +13,11 @@ using Xunit;
 
 namespace Sentinel.Probe.Sdk.Tests;
 
-// Executes the shared decision_wait suite (manifest-v1.json, 1.4.0) through the production
+// Executes the shared decision_wait suite (manifest-v1.json, 1.5.0) through the production
 // OtlpLogReceiver and Gate.FromLogReceiver with CancellationToken.None. Only the TimeProvider is
-// injected: `deliver` ingests the answer golden from inside CreateTimer, and `expire` fires the
-// timer callback there. No test reads a wall clock.
+// injected: `deliver` ingests the answer golden from inside CreateTimer, `expire` fires the
+// timer callback there, and `close` disposes the receiver there. An adapter case with `asks`
+// asks that many times; only the first may arm. No test reads a wall clock.
 public class DecisionWaitVectorsTests
 {
     private static readonly string Root = Path.Combine(AppContext.BaseDirectory, "probe-sdk-conformance");
@@ -27,11 +28,11 @@ public class DecisionWaitVectorsTests
     private static List<JsonElement> Cases()
     {
         var manifest = Read("manifest-v1.json");
-        Assert.Equal("1.4.0", manifest.GetProperty("format_version").GetString());
+        Assert.Equal("1.5.0", manifest.GetProperty("format_version").GetString());
         var entry = Assert.Single(manifest.GetProperty("suites").EnumerateArray(),
             suite => suite.GetProperty("kind").GetString() == "decision_wait");
         var document = Read(entry.GetProperty("path").GetString()!);
-        Assert.Equal("1.2.0", document.GetProperty("format_version").GetString());
+        Assert.Equal("1.5.0", document.GetProperty("format_version").GetString());
         Assert.Equal("decision_wait", document.GetProperty("kind").GetString());
         var cases = document.GetProperty("cases").EnumerateArray().ToList();
         Assert.NotEmpty(cases);
@@ -72,6 +73,9 @@ public class DecisionWaitVectorsTests
                         break;
                     case "expire":
                         timer.Fire();
+                        break;
+                    case "close":
+                        receiver.Dispose();
                         break;
                     default:
                         throw new InvalidOperationException("unknown on_wait step " + step);
@@ -196,9 +200,13 @@ public class DecisionWaitVectorsTests
             {
                 request.RemainingTransportBudgetNanoseconds = ulong.Parse(budget);
             }
-            var decided = await harness.Decide(request, CancellationToken.None);
-            var result = decided.Error != null || decided.Response == null ? "error" : Action(decided.Response.Action);
-            Assert.True(vector.GetProperty("expected").GetProperty("result").GetString() == result, id + ": " + result);
+            var asks = vector.TryGetProperty("asks", out var raw) ? int.Parse(raw.GetString()!) : 1;
+            for (var ask = 0; ask < asks; ask++)
+            {
+                var decided = await harness.Decide(request, CancellationToken.None);
+                var result = decided.Error != null || decided.Response == null ? "error" : Action(decided.Response.Action);
+                Assert.True(vector.GetProperty("expected").GetProperty("result").GetString() == result, id + ": " + result);
+            }
             AssertArmed(vector, harness.Clock);
         }
     }

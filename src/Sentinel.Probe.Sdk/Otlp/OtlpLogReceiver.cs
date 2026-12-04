@@ -23,6 +23,10 @@ public sealed class OtlpLogReceiver : IDisposable
 {
     private const int GzipLimit = 8 * 1024 * 1024;
 
+    // A remaining budget under 1 ms counts as elapsed (#536): the TypeScript and Elixir timers
+    // cannot wait less, and waiting past the budget is worse than failing early.
+    private const ulong MinimumWaitNs = 1_000_000UL;
+
     private readonly TcpListener _listener;
     private readonly Thread _thread;
     private readonly int _port;
@@ -30,7 +34,8 @@ public sealed class OtlpLogReceiver : IDisposable
     private readonly List<Verdict> _verdicts = new();
     private readonly List<EventFilter> _filters = new();
     private readonly Dictionary<string, DecideResponse> _decisions = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, DecisionWaiter> _waiters = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, OtlpExportException> _decisionErrors = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<DecisionWaiter>> _waiters = new(StringComparer.Ordinal);
     private readonly TimeProvider _timeProvider;
     private volatile bool _stop;
     private bool _closed; // guarded by _gate
@@ -153,18 +158,21 @@ public sealed class OtlpLogReceiver : IDisposable
     /// Waits for the DecideResponse whose request id is <paramref name="requestId"/>, for at most
     /// <paramref name="budgetNs"/>, the request's remaining Transport Budget.
     /// <list type="bullet">
-    /// <item>An answer that already arrived is returned at once and consumed, whatever the budget.</item>
-    /// <item>Otherwise a null budget, or one that floors to zero 100 ns ticks, cannot be waited: the
-    /// task fails at once and no timer is armed. Missing evidence is never a pass.</item>
+    /// <item>An answer that already arrived (the latest for the request id) is returned at once,
+    /// whatever the budget, and is kept for later asks. A refused answer (an unspecified action)
+    /// fails the same way until a valid answer replaces it.</item>
+    /// <item>Otherwise a null budget, or one under 1 ms, has elapsed: the task fails at once and no
+    /// timer is armed. Missing evidence is never a pass.</item>
     /// <item>Otherwise the waiter is registered first and a timer is armed for the budget, floored to
     /// whole 100 ns ticks so the wait never outlives the budget. On expiry the task fails with a
     /// <see cref="TimeoutException"/>. A budget beyond <c>uint.MaxValue - 1</c> milliseconds (about
     /// 49.7 days, the <see cref="Timer"/> limit) is shortened to that limit.</item>
     /// </list>
     /// The timer and the cancellation registration are released on every exit: answer, expiry,
-    /// cancellation and <see cref="Dispose"/>. An answer that arrives after its wait expired is
-    /// kept, and a later wait for the same request id returns it. A closed receiver fails a new
-    /// wait at once. One waiter per request id: a second concurrent wait throws (#535).
+    /// cancellation, a refusal and <see cref="Dispose"/>. An answer that arrives after its wait
+    /// expired is kept, and a later wait for the same request id returns it. A closed receiver
+    /// fails a new wait at once. Any number of waits may share a request id (#535): one answer
+    /// resolves them all, and an expiry or a cancellation releases only its own.
     /// </summary>
     public Task<DecideResponse> WaitForDecisionAsync(string requestId, ulong? budgetNs, CancellationToken cancellationToken)
     {
@@ -177,7 +185,11 @@ public sealed class OtlpLogReceiver : IDisposable
         TimeSpan due;
         lock (_gate)
         {
-            if (_decisions.Remove(requestId, out var ready))
+            if (_decisionErrors.TryGetValue(requestId, out var refused))
+            {
+                return Task.FromException<DecideResponse>(refused);
+            }
+            if (_decisions.TryGetValue(requestId, out var ready))
             {
                 return Task.FromResult(ready);
             }
@@ -185,19 +197,20 @@ public sealed class OtlpLogReceiver : IDisposable
             {
                 return Task.FromException<DecideResponse>(new OtlpExportException("log receiver stopped"));
             }
-            due = budgetNs.HasValue ? Due(budgetNs.GetValueOrDefault()) : TimeSpan.Zero;
-            if (due == TimeSpan.Zero)
+            if (budgetNs is not { } budget || budget < MinimumWaitNs)
             {
                 return Task.FromException<DecideResponse>(new OtlpExportException(
                     "no DecideResponse for " + requestId + " and no Transport Budget left to wait for one"));
             }
-            if (_waiters.ContainsKey(requestId))
-            {
-                throw new OtlpExportException("a decision wait is already registered for " + requestId);
-            }
+            due = Due(budget);
             // Registered before the timer is armed, so an answer or an expiry that lands while
             // arming finds the waiter.
-            _waiters.Add(requestId, waiter);
+            if (!_waiters.TryGetValue(requestId, out var waiters))
+            {
+                waiters = new List<DecisionWaiter>();
+                _waiters.Add(requestId, waiters);
+            }
+            waiters.Add(waiter);
         }
         ITimer timer;
         try
@@ -210,8 +223,7 @@ public sealed class OtlpLogReceiver : IDisposable
         }
         catch (Exception error)
         {
-            // A wait that cannot be armed must not stay registered: it would never expire, and
-            // it would refuse every later wait for this request id.
+            // A wait that cannot be armed must not stay registered: it would never expire.
             Release(requestId, waiter, w => w.Fail(error));
             return waiter.Task;
         }
@@ -236,17 +248,27 @@ public sealed class OtlpLogReceiver : IDisposable
         return TimeSpan.FromTicks((long)Math.Min(ticks, maxTicks));
     }
 
-    // Removes the waiter when it is still the one registered for the request id, then completes it.
-    // A waiter already released by an answer, an expiry, a cancellation or Dispose is left alone.
+    // Removes the waiter when it is still registered for the request id, then completes it. A
+    // waiter already released by an answer, a refusal, an expiry, a cancellation or Dispose is left
+    // alone, and every other waiter for the id stays registered.
     private void Release(string requestId, DecisionWaiter waiter, Action<DecisionWaiter> complete)
     {
         lock (_gate)
         {
-            if (!_waiters.TryGetValue(requestId, out var current) || !ReferenceEquals(current, waiter))
+            if (!_waiters.TryGetValue(requestId, out var waiters))
             {
                 return;
             }
-            _waiters.Remove(requestId);
+            var index = waiters.FindIndex(current => ReferenceEquals(current, waiter));
+            if (index < 0)
+            {
+                return;
+            }
+            waiters.RemoveAt(index);
+            if (waiters.Count == 0)
+            {
+                _waiters.Remove(requestId);
+            }
         }
         complete(waiter);
     }
@@ -292,7 +314,11 @@ public sealed class OtlpLogReceiver : IDisposable
         lock (_gate)
         {
             _closed = true;
-            pending = new List<DecisionWaiter>(_waiters.Values);
+            pending = new List<DecisionWaiter>();
+            foreach (var waiters in _waiters.Values)
+            {
+                pending.AddRange(waiters);
+            }
             _waiters.Clear();
         }
         foreach (var waiter in pending)
@@ -302,6 +328,39 @@ public sealed class OtlpLogReceiver : IDisposable
     }
 
     private void Apply(IReadOnlyList<DecodedLog> records)
+    {
+        try
+        {
+            Store(records);
+        }
+        catch (DecisionRefusedException refusal)
+        {
+            Refuse(refusal.RequestId, refusal.Error);
+            throw refusal.Error;
+        }
+    }
+
+    // A refused DecideResponse whose request id matched: remembered for later asks until a valid
+    // answer replaces it, and every pending wait for the id fails at once.
+    private void Refuse(string requestId, OtlpExportException error)
+    {
+        List<DecisionWaiter>? failed;
+        lock (_gate)
+        {
+            _decisionErrors[requestId] = error;
+            _waiters.Remove(requestId, out failed);
+        }
+        if (failed == null)
+        {
+            return;
+        }
+        foreach (var waiter in failed)
+        {
+            waiter.Fail(error);
+        }
+    }
+
+    private void Store(IReadOnlyList<DecodedLog> records)
     {
         var verdicts = new List<Verdict>();
         var filters = new List<EventFilter>();
@@ -333,27 +392,23 @@ public sealed class OtlpLogReceiver : IDisposable
                     throw new OtlpExportException("unsupported sentinel.payload.type " + payload);
             }
         }
+        // Every answer is stored, the latest for an id winning, so a later ask gets it too; it
+        // clears any refusal for the id and resolves every waiter registered for it.
         var answered = new List<(DecisionWaiter Waiter, DecideResponse Decision)>();
         lock (_gate)
         {
-            foreach (var decision in decisions)
-            {
-                if (!_waiters.ContainsKey(decision.RequestId) && _decisions.ContainsKey(decision.RequestId))
-                {
-                    throw new OtlpExportException("duplicate DecideResponse " + decision.RequestId);
-                }
-            }
             _verdicts.AddRange(verdicts);
             _filters.AddRange(filters);
             foreach (var decision in decisions)
             {
-                if (_waiters.Remove(decision.RequestId, out var waiter))
+                _decisions[decision.RequestId] = decision;
+                _decisionErrors.Remove(decision.RequestId);
+                if (_waiters.Remove(decision.RequestId, out var waiters))
                 {
-                    answered.Add((waiter, decision));
-                }
-                else
-                {
-                    _decisions.Add(decision.RequestId, decision);
+                    foreach (var waiter in waiters)
+                    {
+                        answered.Add((waiter, decision));
+                    }
                 }
             }
         }
@@ -471,20 +526,36 @@ public sealed class OtlpLogReceiver : IDisposable
         {
             throw new OtlpExportException("sentinel.request_id does not match DecideResponse.request_id");
         }
-        RequireAction(response.Action, "DecideResponse action");
+        // The request id matched, so a refusal from here on names the waits it fails.
+        RequireAction(response.RequestId, response.Action, "DecideResponse action");
         foreach (var specification in response.Specifications)
         {
-            RequireAction(specification.Action, "specification decision action");
+            RequireAction(response.RequestId, specification.Action, "specification decision action");
         }
         return response;
     }
 
-    private static void RequireAction(DecisionAction action, string what)
+    private static void RequireAction(string requestId, DecisionAction action, string what)
     {
         if (action is not (DecisionAction.Permit or DecisionAction.Deny or DecisionAction.Defer))
         {
-            throw new OtlpExportException(what + " is unspecified");
+            throw new DecisionRefusedException(requestId, new OtlpExportException(what + " is unspecified"));
         }
+    }
+
+    // A DecideResponse refused after its request id matched. Apply fails the id's waits with
+    // Error and rethrows Error, so Ingest still answers 400.
+    private sealed class DecisionRefusedException : Exception
+    {
+        public DecisionRefusedException(string requestId, OtlpExportException error) : base(error.Message, error)
+        {
+            RequestId = requestId;
+            Error = error;
+        }
+
+        public string RequestId { get; }
+
+        public OtlpExportException Error { get; }
     }
 
     // The full Verdict, not just its id and outcome. Malformed bytes throw

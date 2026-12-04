@@ -27,9 +27,12 @@ A missing predecessor id fails that export. `OtlpLogReceiver` serves `POST /v1/l
 `Start(TimeProvider)` and `Start(IPAddress, port, TimeProvider)` take the clock that times each
 decision wait, so a test can expire one without a wall clock. A wait lasts at most the request's
 remaining Transport Budget, floored to whole 100 ns ticks and capped at the `Timer` limit
-(`uint.MaxValue - 1` ms, about 49.7 days). Below 100 ns no timer is armed and the wait fails at
-once. On `TimeProvider.System` the timer counts whole milliseconds, so a budget below 1 ms arms a
-0 ms timer that fires at once, close to TypeScript and Elixir, which fail without arming (#536).
+(`uint.MaxValue - 1` ms, about 49.7 days). A remaining budget under 1 ms counts as elapsed: no
+timer is armed and the wait fails at once, as in every Probe SDK (#536). A stored answer wins
+whatever the budget and is kept for later asks; the latest answer for a request id wins. Any number
+of waits may share a request id: one answer resolves them all, and an expiry or a cancellation
+releases only its own (#535). A DecideResponse with an unspecified action is refused with a 400 and
+fails every pending wait for its request id, and later asks, until a valid answer replaces it.
 `new OtlpExporter(url, http, resourceAttributes)` sends OTLP **resource** attributes (`service.name`
 and the provenance keys of `platform/probe-config`) with every trace export. They are never span
 attributes, so the eight-key span contract is unchanged. A non-2xx answer throws an
