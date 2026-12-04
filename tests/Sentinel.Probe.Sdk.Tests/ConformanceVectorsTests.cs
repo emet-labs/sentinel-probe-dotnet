@@ -23,6 +23,9 @@ public class ConformanceVectorsTests
         return document;
     }
 
+    private static string Version(JsonDocument suite) =>
+        suite.RootElement.GetProperty("format_version").GetString()!;
+
     private static void RejectDuplicateKeys(JsonElement element)
     {
         if (element.ValueKind == JsonValueKind.Object)
@@ -46,7 +49,7 @@ public class ConformanceVectorsTests
     [Fact]
     public void ManifestSuiteRegistryFailsClosed()
     {
-        using var manifest = Load("manifest-v1.json", "1.5.0");
+        using var manifest = Load("manifest-v1.json", "1.6.0");
         var kinds = manifest.RootElement.GetProperty("suites").EnumerateArray()
             .Select(entry => entry.GetProperty("kind").GetString()).ToArray();
         Assert.Equal(new[] { "spec_match", "int128", "enforcement_gate", "otlp_signal", "sequence_completeness", "decision_wait", "filter_store" }, kinds);
@@ -55,7 +58,7 @@ public class ConformanceVectorsTests
     [Fact]
     public void SharedMalformedCorpusIsRejectedByCategory()
     {
-        using var manifest = Load("manifest-v1.json", "1.5.0");
+        using var manifest = Load("manifest-v1.json", "1.6.0");
         foreach (var fixture in manifest.RootElement.GetProperty("malformed").EnumerateArray())
         {
             var path = fixture.GetProperty("path").GetString()!;
@@ -110,6 +113,7 @@ public class ConformanceVectorsTests
         using var suite = Load("int128-v1.json");
         Assert.Equal("int128", suite.RootElement.GetProperty("kind").GetString());
         var ids = new HashSet<string>(StringComparer.Ordinal);
+        var executed = new List<string>();
         foreach (var vector in suite.RootElement.GetProperty("cases").EnumerateArray())
         {
             var id = vector.GetProperty("id").GetString()!;
@@ -121,7 +125,9 @@ public class ConformanceVectorsTests
             Assert.Equal(high, encoded.High);
             Assert.Equal(low, encoded.Low);
             Assert.Equal(value, Int128Codec.ToBigInteger(new Int128Value { High = high, Low = low }));
+            executed.Add(id);
         }
+        ConformanceReport.Write("int128", "vectors", Version(suite), executed);
     }
 
     [Fact]
@@ -130,6 +136,7 @@ public class ConformanceVectorsTests
         using var suite = Load("spec-match-v1.json");
         Assert.Equal("spec_match", suite.RootElement.GetProperty("kind").GetString());
         var ids = new HashSet<string>(StringComparer.Ordinal);
+        var executed = new List<string>();
         foreach (var vector in suite.RootElement.GetProperty("cases").EnumerateArray())
         {
             Assert.True(ids.Add(vector.GetProperty("id").GetString()!));
@@ -153,13 +160,16 @@ public class ConformanceVectorsTests
                 Kind = vector.GetProperty("producer_event").GetProperty("kind").GetString()!,
             };
             Assert.Equal(vector.GetProperty("expected").GetBoolean(), SpecMatch.Selects(filter, producerEvent));
+            executed.Add(vector.GetProperty("id").GetString()!);
         }
+        ConformanceReport.Write("spec_match", "vectors", Version(suite), executed);
     }
 
     [Fact]
     public async Task EnforcementVectorsInvokeProductionGate()
     {
         using var suite = Load("enforcement-gate-v1.json");
+        var executed = new List<string>();
         foreach (var vector in suite.RootElement.GetProperty("cases").EnumerateArray())
         {
             var accepted = new Dictionary<string, FailMode>(StringComparer.Ordinal);
@@ -221,15 +231,18 @@ public class ConformanceVectorsTests
             Assert.Equal(expected.GetProperty("kind").GetString(), outcome.Kind.Name());
             Assert.Equal(expected.GetProperty("decide_calls").GetInt32(), requests.Count);
             Assert.Equal(reads.Length, readIndex);
+            executed.Add(vector.GetProperty("id").GetString()!);
         }
+        ConformanceReport.Write("enforcement_gate", "vectors", Version(suite), executed);
     }
 
     [Fact]
     public void OtlpSignalVectorsDecodeEventsAndMessages()
     {
-        using var suite = Load("otlp-signal-v1.json", "1.1.0");
+        using var suite = Load("otlp-signal-v1.json", "1.6.0");
         Assert.Equal("otlp_signal", suite.RootElement.GetProperty("kind").GetString());
         var ids = new HashSet<string>(StringComparer.Ordinal);
+        var executed = new List<string>();
         foreach (var vector in suite.RootElement.GetProperty("cases").EnumerateArray())
         {
             Assert.True(ids.Add(vector.GetProperty("id").GetString()!));
@@ -254,7 +267,9 @@ public class ConformanceVectorsTests
                 default:
                     throw new InvalidOperationException(vector.GetProperty("signal").GetString());
             }
+            executed.Add(vector.GetProperty("id").GetString()!);
         }
+        ConformanceReport.Write("otlp_signal", "vectors", Version(suite), executed);
     }
 
     private static void AssertTrace(JsonElement vector, byte[] bytes)
@@ -360,6 +375,13 @@ public class ConformanceVectorsTests
     private static void AssertDecision(JsonElement vector, byte[] bytes)
     {
         var want = vector.GetProperty("decide_response");
+        if (vector.TryGetProperty("reject", out var reject) && reject.GetBoolean())
+        {
+            // An unspecified action rejects the whole export (#489): the receiver answers 400.
+            using var receiver = OtlpLogReceiver.Start();
+            Assert.Equal(400, receiver.Ingest(bytes));
+            return;
+        }
         var record = Assert.Single(OtlpLogs.Decode(bytes));
         Assert.Equal(OtlpLogs.DecideResponseType, LogText(record, OtlpLogs.PayloadTypeKey));
         Assert.Equal(want.GetProperty("request_id").GetString(), LogText(record, OtlpLogs.RequestIdKey));

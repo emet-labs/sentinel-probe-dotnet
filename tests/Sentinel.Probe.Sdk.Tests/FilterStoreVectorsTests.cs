@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -8,7 +9,7 @@ using Xunit;
 
 namespace Sentinel.Probe.Sdk.Tests;
 
-// Executes the shared filter_store suite (manifest-v1.json, 1.5.0) through the production
+// Executes the shared filter_store suite (manifest-v1.json, 1.6.0) through the production
 // FilterStore. Epochs are decimal strings parsed as ulong, so the full unsigned range is exact.
 public class FilterStoreVectorsTests
 {
@@ -36,7 +37,7 @@ public class FilterStoreVectorsTests
     public void VectorsReplayTheProductionStore()
     {
         var manifest = Read("manifest-v1.json");
-        Assert.Equal("1.5.0", manifest.GetProperty("format_version").GetString());
+        Assert.Equal("1.6.0", manifest.GetProperty("format_version").GetString());
         var entry = Assert.Single(manifest.GetProperty("suites").EnumerateArray(),
             suite => suite.GetProperty("kind").GetString() == "filter_store");
         var document = Read(entry.GetProperty("path").GetString()!);
@@ -44,6 +45,7 @@ public class FilterStoreVectorsTests
         Assert.Equal("filter_store", document.GetProperty("kind").GetString());
         var cases = document.GetProperty("cases").EnumerateArray().ToList();
         Assert.NotEmpty(cases);
+        var executed = new List<string>();
         foreach (var vector in cases)
         {
             var initial = vector.GetProperty("initial");
@@ -92,6 +94,8 @@ public class FilterStoreVectorsTests
                         throw new InvalidOperationException(at + ": unknown op");
                 }
             }
+            executed.Add(vector.GetProperty("id").GetString()!);
         }
+        ConformanceReport.Write("filter_store", "vectors", document.GetProperty("format_version").GetString()!, executed);
     }
 }

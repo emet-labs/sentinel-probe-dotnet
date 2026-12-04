@@ -19,6 +19,7 @@ namespace Sentinel.Probe.Sdk.Tests;
 // CompletenessHeartbeat and PartialSuccess decoder. The suite is found through the manifest.
 public class SequenceCompletenessVectorsTests
 {
+    private const string SuiteVersion = "1.3.0";
     private static readonly string Root = Path.Combine(AppContext.BaseDirectory, "probe-sdk-conformance");
 
     private static JsonElement Read(string name) =>
@@ -27,11 +28,11 @@ public class SequenceCompletenessVectorsTests
     private static List<JsonElement> Cases()
     {
         var manifest = Read("manifest-v1.json");
-        Assert.Equal("1.5.0", manifest.GetProperty("format_version").GetString());
+        Assert.Equal("1.6.0", manifest.GetProperty("format_version").GetString());
         var entry = Assert.Single(manifest.GetProperty("suites").EnumerateArray(),
             suite => suite.GetProperty("kind").GetString() == "sequence_completeness");
         var document = Read(entry.GetProperty("path").GetString()!);
-        Assert.Equal("1.3.0", document.GetProperty("format_version").GetString());
+        Assert.Equal(SuiteVersion, document.GetProperty("format_version").GetString());
         Assert.Equal("sequence_completeness", document.GetProperty("kind").GetString());
         var cases = document.GetProperty("cases").EnumerateArray().ToList();
         Assert.Equal(cases.Count, cases.Select(c => c.GetProperty("id").GetString()).Distinct().Count());
@@ -47,6 +48,7 @@ public class SequenceCompletenessVectorsTests
     {
         var scenarios = Cases().Where(c => c.TryGetProperty("steps", out _)).ToList();
         Assert.NotEmpty(scenarios);
+        var executed = new List<string>();
         foreach (var vector in scenarios)
         {
             var scenario = new Scenario(vector.GetProperty("id").GetString()!, vector.GetProperty("start"));
@@ -55,7 +57,9 @@ public class SequenceCompletenessVectorsTests
             {
                 await scenario.StepAsync(index++, step);
             }
+            executed.Add(vector.GetProperty("id").GetString()!);
         }
+        ConformanceReport.Write("sequence_completeness", "scenarios", SuiteVersion, executed);
     }
 
     [Fact]
@@ -63,6 +67,7 @@ public class SequenceCompletenessVectorsTests
     {
         var responses = Cases().Where(c => c.TryGetProperty("response_hex", out _)).ToList();
         Assert.NotEmpty(responses);
+        var executed = new List<string>();
         foreach (var vector in responses)
         {
             var body = Convert.FromHexString(vector.GetProperty("response_hex").GetString()!);
@@ -74,7 +79,9 @@ public class SequenceCompletenessVectorsTests
             {
                 Assert.Equal(long.Parse(vector.GetProperty("rejected_spans").GetString()!, System.Globalization.CultureInfo.InvariantCulture), PartialSuccess.RejectedSpans(body));
             }
+            executed.Add(vector.GetProperty("id").GetString()!);
         }
+        ConformanceReport.Write("sequence_completeness", "partial-success", SuiteVersion, executed);
     }
 
     // One allocator and one heartbeat over an injected clock, Filter-epoch reader and send

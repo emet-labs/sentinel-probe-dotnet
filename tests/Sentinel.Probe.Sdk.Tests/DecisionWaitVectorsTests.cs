@@ -13,13 +13,16 @@ using Xunit;
 
 namespace Sentinel.Probe.Sdk.Tests;
 
-// Executes the shared decision_wait suite (manifest-v1.json, 1.5.0) through the production
+// Executes the shared decision_wait suite (manifest-v1.json, 1.6.0) through the production
 // OtlpLogReceiver and Gate.FromLogReceiver with CancellationToken.None. Only the TimeProvider is
 // injected: `deliver` ingests the answer golden from inside CreateTimer, `expire` fires the
 // timer callback there, and `close` disposes the receiver there. An adapter case with `asks`
-// asks that many times; only the first may arm. No test reads a wall clock.
+// asks that many times; only the first may arm. Every Ingest returns 200 when
+// `expected.delivery` is "accepted" and 400 when "refused" (an unspecified action); no step
+// delivers when it is null. No test reads a wall clock.
 public class DecisionWaitVectorsTests
 {
+    private const string SuiteVersion = "1.6.0";
     private static readonly string Root = Path.Combine(AppContext.BaseDirectory, "probe-sdk-conformance");
 
     private static JsonElement Read(string name) =>
@@ -28,11 +31,11 @@ public class DecisionWaitVectorsTests
     private static List<JsonElement> Cases()
     {
         var manifest = Read("manifest-v1.json");
-        Assert.Equal("1.5.0", manifest.GetProperty("format_version").GetString());
+        Assert.Equal("1.6.0", manifest.GetProperty("format_version").GetString());
         var entry = Assert.Single(manifest.GetProperty("suites").EnumerateArray(),
             suite => suite.GetProperty("kind").GetString() == "decision_wait");
         var document = Read(entry.GetProperty("path").GetString()!);
-        Assert.Equal("1.5.0", document.GetProperty("format_version").GetString());
+        Assert.Equal(SuiteVersion, document.GetProperty("format_version").GetString());
         Assert.Equal("decision_wait", document.GetProperty("kind").GetString());
         var cases = document.GetProperty("cases").EnumerateArray().ToList();
         Assert.NotEmpty(cases);
@@ -50,6 +53,7 @@ public class DecisionWaitVectorsTests
         public required OtlpLogReceiver Receiver { get; init; }
         public required ManualTimeProvider Clock { get; init; }
         public required DecideFunc Decide { get; init; }
+        public required List<int> Statuses { get; init; }
 
         public void Dispose() => Receiver.Dispose();
     }
@@ -62,6 +66,7 @@ public class DecisionWaitVectorsTests
         var onWait = Steps(vector, "on_wait");
         var clock = ManualTimeProvider.AtUnixMilliseconds(0);
         var receiver = OtlpLogReceiver.Start(clock);
+        var statuses = new List<int>();
         clock.OnCreateTimer = timer =>
         {
             foreach (var step in onWait)
@@ -69,7 +74,7 @@ public class DecisionWaitVectorsTests
                 switch (step)
                 {
                     case "deliver":
-                        Assert.Equal(200, receiver.Ingest(answer));
+                        statuses.Add(receiver.Ingest(answer));
                         break;
                     case "expire":
                         timer.Fire();
@@ -85,9 +90,9 @@ public class DecisionWaitVectorsTests
         foreach (var step in Steps(vector, "before_ask"))
         {
             Assert.Equal("deliver", step);
-            Assert.Equal(200, receiver.Ingest(answer));
+            statuses.Add(receiver.Ingest(answer));
         }
-        return new Harness { Receiver = receiver, Clock = clock, Decide = Gate.FromLogReceiver(receiver) };
+        return new Harness { Receiver = receiver, Clock = clock, Decide = Gate.FromLogReceiver(receiver), Statuses = statuses };
     }
 
     private static void AssertArmed(JsonElement vector, ManualTimeProvider clock)
@@ -103,6 +108,24 @@ public class DecisionWaitVectorsTests
         var timer = Assert.Single(timers);
         Assert.True(ulong.Parse(want) == (ulong)timer.DueTime.Ticks * 100UL, id);
         Assert.True(timer.Disposed, id);
+    }
+
+    private static void AssertDelivery(JsonElement vector, List<int> statuses)
+    {
+        var id = vector.GetProperty("id").GetString();
+        var want = OptionalString(vector.GetProperty("expected"), "delivery");
+        if (want == null)
+        {
+            Assert.True(statuses.Count == 0, id);
+            return;
+        }
+        var status = want switch
+        {
+            "accepted" => 200,
+            "refused" => 400,
+            _ => throw new InvalidOperationException(id + ": unknown delivery " + want),
+        };
+        Assert.True(statuses.Count > 0 && statuses.All(got => got == status), id + ": " + string.Join(",", statuses));
     }
 
     private static string Action(DecisionAction action) => action switch
@@ -125,6 +148,7 @@ public class DecisionWaitVectorsTests
     {
         var cases = Cases().Where(vector => vector.GetProperty("via").GetString() == "gate").ToList();
         Assert.NotEmpty(cases);
+        var executed = new List<string>();
         foreach (var vector in cases)
         {
             var id = vector.GetProperty("id").GetString()!;
@@ -182,7 +206,10 @@ public class DecisionWaitVectorsTests
             Assert.True(reads.Length == readIndex, id);
             Assert.True(ulong.Parse(expected.GetProperty("remaining_transport_budget_ns").GetString()!) == requests[0].RemainingTransportBudgetNanoseconds, id);
             AssertArmed(vector, harness.Clock);
+            AssertDelivery(vector, harness.Statuses);
+            executed.Add(id);
         }
+        ConformanceReport.Write("decision_wait", "gate", SuiteVersion, executed);
     }
 
     [Fact]
@@ -190,6 +217,7 @@ public class DecisionWaitVectorsTests
     {
         var cases = Cases().Where(vector => vector.GetProperty("via").GetString() == "adapter").ToList();
         Assert.NotEmpty(cases);
+        var executed = new List<string>();
         foreach (var vector in cases)
         {
             var id = vector.GetProperty("id").GetString()!;
@@ -208,6 +236,9 @@ public class DecisionWaitVectorsTests
                 Assert.True(vector.GetProperty("expected").GetProperty("result").GetString() == result, id + ": " + result);
             }
             AssertArmed(vector, harness.Clock);
+            AssertDelivery(vector, harness.Statuses);
+            executed.Add(id);
         }
+        ConformanceReport.Write("decision_wait", "adapter", SuiteVersion, executed);
     }
 }
