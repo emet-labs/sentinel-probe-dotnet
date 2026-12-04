@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- `EpochStateFile.Take` and `EpochStateFile.Save` keep the sealed Sequence Epoch in a file across
+  a clean restart, so it needs no `rearm-activation` (EME-532).
+
 ### Changed
 
 - `OtlpLogReceiver` allows any number of decision waits per request id (#535): one
